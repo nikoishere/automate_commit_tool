@@ -150,12 +150,6 @@ class CommitEngine:
 
         Text shorter than *total_cols* is automatically centered.
         """
-        import json, time as _time
-        _LOG = "/Users/wangyifei/developer/automate_commit_tool/.cursor/debug-7bcbcd.log"
-        def _log(msg, data, hyp):
-            entry = json.dumps({"sessionId":"7bcbcd","timestamp":int(_time.time()*1000),"location":"engine.py:generate_pattern","message":msg,"data":data,"hypothesisId":hyp})
-            open(_LOG,"a").write(entry+"\n")
-
         from pixel_font import active_cells as compute_active_cells, grid_width
 
         cells = compute_active_cells(text)
@@ -164,73 +158,41 @@ class CommitEngine:
         width = grid_width(text)
         col_offset = max(0, (total_cols - width) // 2)
 
-        # #region agent log — H-D: log start_sunday, col_offset, first/last pattern dates
-        _log("pattern setup", {"text": text, "start_sunday": str(start_sunday), "col_offset": col_offset, "width": width, "commits_per_pixel": commits_per_pixel, "bg_commits": bg_commits}, "H-D")
-        # #endregion
-
         # Build the full date→commit-count map for all 52×7 days
         date_map: dict[date, int] = {}
 
         # Background: 1 commit on every day in the 52-week grid (Mon–Sun)
         if bg_commits > 0:
             for col in range(total_cols):
-                for row in range(7):             # all 7 days of the week
+                for row in range(7):
                     d = start_sunday + timedelta(days=col * 7 + row)
                     date_map[d] = bg_commits
 
         # Pattern: overwrite active cells with high commit count
-        overwrite_check: list = []
         for text_row, col in cells:
             github_row = text_row + 1            # 1=Mon … 5=Fri
             target = start_sunday + timedelta(days=(col + col_offset) * 7 + github_row)
-            before = date_map.get(target, "MISSING")
             date_map[target] = commits_per_pixel
-            overwrite_check.append({"date": str(target), "before": str(before), "after": commits_per_pixel})
-
-        # #region agent log — H-C: log first 10 pattern cells to verify bg never overwrites pattern
-        _log("pattern cells sample (first 10)", {"cells": overwrite_check[:10]}, "H-C")
-        # #endregion
-
-        # #region agent log — H-A+H-D: log all unique pattern dates sorted, first 10
-        pattern_dates = sorted([str(d) for d, c in date_map.items() if c == commits_per_pixel])
-        _log("all pattern dates", {"count": len(pattern_dates), "first_10": pattern_dates[:10], "last_5": pattern_dates[-5:]}, "H-A")
-        # #endregion
 
         total = 0
         all_days = sorted(date_map)
-        actual_counts: dict = {}
         for target_date in all_days:
             count = date_map[target_date]
-            # Spread commits evenly through working hours (9 AM – 6 PM)
-            # Use total seconds in the 9-hour window spread evenly to avoid duplicates
-            window = 9 * 3600  # 9 hours in seconds
+            # Spread commits evenly across a 9-hour window (9 AM–6 PM)
+            # Each slot gets its own sub-window so timestamps never collide
+            window = 9 * 3600
+            slot = max(1, window // count)
             times = sorted(
-                datetime(
-                    target_date.year,
-                    target_date.month,
-                    target_date.day,
-                    9,
-                    0,
-                    0,
-                ) + timedelta(seconds=int(i * window / max(count, 1)) + random.randint(0, max(1, window // max(count, 1) - 1)))
+                datetime(target_date.year, target_date.month, target_date.day, 9, 0, 0)
+                + timedelta(seconds=i * slot + random.randint(0, slot - 1))
                 for i in range(count)
             )
-            # #region agent log — H-B: check for duplicate timestamps on pattern days
-            if count == commits_per_pixel:
-                unique_ts = len(set(times))
-                actual_counts[str(target_date)] = {"expected": count, "unique_timestamps": unique_ts, "duplicates": count - unique_ts}
-            # #endregion
             for dt in times:
                 self._stage_and_commit(random_message(), dt)
                 total += 1
 
             if progress_cb:
                 progress_cb(target_date, count)
-
-        # #region agent log — H-B: log duplicate timestamp summary for pattern days
-        dupe_days = {d: v for d, v in actual_counts.items() if v["duplicates"] > 0}
-        _log("duplicate timestamps on pattern days", {"days_with_dupes": len(dupe_days), "sample": list(dupe_days.items())[:5], "total_pattern_days": len(actual_counts)}, "H-B")
-        # #endregion
 
         return total
 
